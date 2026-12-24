@@ -264,14 +264,28 @@
       const drafts = parseEntries(question, st, today);
       if (drafts.length) return { drafts, lines: ['دي حاجات عايز تسجلها؟'] };
     }
-    if (!st.entries.length && !(st.clients || []).length) return L('لسه مفيش حاجة متسجلة. دوس على زرار + وسجّل أول مصروف.');
+    if (has(/تحويش|حوشت|احوش|الهدف|اهداف/)) {
+      if (!st.goals.length) return L('لسه معملتش هدف تحويش. ضيفه من «المتابعة».');
+      const g = st.goals.map(x => [x, goalInfo(st, x, today)]);
+      return { lines: ['محوّش ' + egp(sum(g.map(x => ({ amount: x[1].saved })))) + '.'].concat(g.filter(x => x[1].left).map(x => x[0].name + ': فاضل ' + egp(x[1].left) + '، يعني ' + egp(x[1].per) + ' في الشهر.')) };
+    }
+    if (has(/عليا|مديون|استلفت/)) {
+      const o = st.loans.filter(l => l.dir === 'owed').map(l => [l.name, loanInfo(st, l).left]).filter(x => x[1]);
+      return o.length ? { lines: ['عليك ' + egp(o.reduce((t, x) => t + x[1], 0)) + '.'], rows: o } : L('مفيش عليك سلف متسجلة.');
+    }
+    if (!st.entries.length && !(st.clients || []).length && !st.loans.length) return L('لسه مفيش حاجة متسجلة. دوس على زرار + وسجّل أول مصروف.');
 
-    if (has(/مين .*(?:عليه|دفع)|عند العمل|العملا|لسه عليه|ليا (?:فلوس|كام)|مستحق/)) {
+    if (has(/مين .*(?:عليه|دفع)|عند العمل|العملا|لسه عليه|ليا (?:فلوس|كام)|مستحق|سلف|واخد من/)) {
       const cs = (st.clients || []).map(c => ({ c, i: clientInfo(st, c) })).filter(x => x.i.left > 0).sort((a, b) => b.i.left - a.i.left);
-      if (!cs.length) return L('مفيش فلوس متسجلة عند عملاء.');
-      return { lines: ['ليك ' + egp(cs.reduce((t, x) => t + x.i.left, 0)) + ' عند العملاء.'], rows: cs.map(x => [x.c.name, x.i.left]) };
+      const ls = st.loans.filter(l => l.dir === 'lent').map(l => [l.name, loanInfo(st, l).left]).filter(x => x[1]);
+      const only = has(/سلف|واخد من/), all = (only ? [] : cs.map(x => [x.c.name, x.i.left])).concat(ls);
+      if (!all.length) return L('مفيش حد عليه فلوس ليك.');
+      const tot = a => a.reduce((t, x) => t + x[1], 0);
+      return { lines: ['ليك ' + egp(tot(all)) + (only ? ' سلف.' : ls.length && cs.length ? ': ' + egp(tot(all) - tot(ls)) + ' عند العملاء و' + egp(tot(ls)) + ' سلف.' : ls.length ? ' سلف.' : ' عند العملاء.')], rows: all };
     }
     if (has(/ميزاني|اقدر اصرف|مسموح/)) {
+      const lc = outCats(st).find(c => st.limits.some(l => l.id === c.id) && norm(c.name).split(' ').some(k => q.split(' ').some(w => wordHit(w, k.replace(/^و(?=.{3})/, '')))));
+      if (lc) { const i = limitInfo(st, lc.id, today); return L('«' + lc.name + '»: صرفت ' + egp(i.spent) + ' من ' + egp(i.amount) + '، ' + (i.left >= 0 ? 'فاضل ' + egp(i.left) : 'عديتها بـ ' + egp(-i.left)) + '.'); }
       const b = budgetInfo(st, today);
       if (!b) return L('لسه محددتش ميزانية. تقدر تحددها من الإعدادات.');
       return L(b.remaining >= 0 ? 'فاضل ' + egp(b.remaining) + ' من ميزانية الشهر.' : 'عديت ميزانية الشهر بـ ' + egp(-b.remaining) + '.',
@@ -392,10 +406,53 @@
     return { amount, type, who, date };
   }
   const looksBank = s => /instapay|انستا ?باي|إنستا ?باي|EGP|credited|debited|حسابك|بطاقتك|رصيد|تم (?:خصم|تحويل|إضافة|اضافة|استلام)/i.test(s);
-  const balance = (st, today) => Math.round(((st.opening || 0) + st.entries.filter(e => e.date <= today).reduce((t, e) => t + (e.type === 'in' ? e.amount : -e.amount), 0)) * 100) / 100;
+  const r2 = n => Math.round(n * 100) / 100;
+  /* ---------- التحويش والسلف: بيأثروا على اللي معاك، بس مش مصروف ولا دخل ---------- */
+  // move.ref = الهدف أو السلفة. الهدف: + تحويش و - سحب. السلفة: + سداد
+  const movesOf = (st, id) => st.moves.filter(m => m.ref === id);
+  function balance(st, today) {
+    let t = (st.opening || 0) + st.entries.filter(e => e.date <= today).reduce((s, e) => s + (e.type === 'in' ? e.amount : -e.amount), 0);
+    st.goals.forEach(g => movesOf(st, g.id).forEach(m => { if (m.date <= today) t -= m.amount; }));
+    st.loans.forEach(l => {
+      const k = l.dir === 'lent' ? -1 : 1;
+      if (l.cash && l.date <= today) t += k * l.amount;
+      movesOf(st, l.id).forEach(m => { if (m.date <= today) t -= k * m.amount; });
+    });
+    return r2(t);
+  }
+  const ymIndex = s => +s.slice(0, 4) * 12 + +s.slice(5, 7) - 1;
+  function addMonths(today, n) { const i = ymIndex(today) + n; return Math.floor(i / 12) + '-' + p2(i % 12 + 1); }
+  function goalInfo(st, g, today) {
+    const ms = movesOf(st, g.id), saved = Math.max(0, r2(ms.reduce((t, m) => t + m.amount, 0)));
+    const month = r2(ms.filter(m => m.date.slice(0, 7) === today.slice(0, 7)).reduce((t, m) => t + m.amount, 0));
+    const left = Math.max(0, r2(g.target - saved)), months = Math.max(1, ymIndex(g.due) - ymIndex(today) + 1);
+    const per = left ? Math.ceil((left + Math.max(0, month)) / months) : 0;
+    return { saved, left, months, month, per, need: Math.min(left, Math.max(0, r2(per - Math.max(0, month)))), late: left > 0 && ymIndex(g.due) < ymIndex(today) };
+  }
+  function loanInfo(st, l) {
+    const paid = r2(movesOf(st, l.id).reduce((t, m) => t + m.amount, 0));
+    return { paid, left: Math.max(0, r2(l.amount - paid)) };
+  }
+  // متوسط اللي بيفضل من الدخل في آخر 3 شهور كاملة
+  function avgNet(st, today) {
+    const n = [-1, -2, -3].map(o => inRange(st.entries, range('month', o, today))).filter(e => e.length).map(e => sum(ins(e)) - sum(outs(e)));
+    return n.length ? r2(n.reduce((a, b) => a + b, 0) / n.length) : null;
+  }
+  function limitInfo(st, cat, today) {
+    const l = st.limits.find(x => x.id === cat); if (!l) return null;
+    const spent = sum(outs(inRange(st.entries, range('month', 0, today))).filter(e => e.cat === cat));
+    return { amount: l.amount, spent, left: r2(l.amount - spent), ratio: spent / l.amount };
+  }
+  // «سلفت أحمد 500» / «استلفت 300 من بابا»
+  function parseLoan(text, st, today) {
+    const q = norm(text), m = q.match(/(?:^| )(استلفت|سلفت|اتسلفت)(?: |$)/); if (!m) return null;
+    const e = parseEntries(text, st, today)[0]; if (!e) return null;
+    const name = original(numWords(q).split(' ').filter(w => !/\d/.test(w) && !FILL.test(w) && !/^(?:استلفت|سلفت|اتسلفت|لحد|يوم)$/.test(w)).join(' '), text);
+    return { dir: m[1] === 'سلفت' ? 'lent' : 'owed', amount: e.amount, name, date: e.date };
+  }
 
   /* ---------- حفظ ونسخ ---------- */
-  function blank() { return { v: 1, entries: [], clients: [], recurring: [], cats: [], budget: 0, opening: 0, lastBackup: '' }; }
+  function blank() { return { v: 1, entries: [], clients: [], recurring: [], cats: [], goals: [], loans: [], moves: [], limits: [], budget: 0, opening: 0, lastBackup: '' }; }
   function clean(x) {
     if (!x || typeof x !== 'object' || !Array.isArray(x.entries)) return null;
     const S = (v, n) => String(v == null ? '' : v).slice(0, n || 200);
@@ -406,11 +463,16 @@
     s.entries = list(x.entries).filter(e => N(e.amount) && D(e.date)).map(e => {
       const r = { id: S(e.id, 60), type: e.type === 'in' ? 'in' : 'out', amount: N(e.amount), cat: S(e.cat, 40), note: S(e.note), date: e.date, ts: N(e.ts) };
       if (e.clientId) r.clientId = S(e.clientId, 60);
+      if (e.photo) r.photo = S(e.photo, 60);
       return r;
     });
     s.clients = list(x.clients).filter(c => N(c.total)).map(c => ({ id: S(c.id, 60), name: S(c.name, 80), work: S(c.work), total: N(c.total), date: D(c.date) ? c.date : '' }));
     s.recurring = list(x.recurring).filter(r => N(r.amount) && /^\d{4}-\d{2}$/.test(r.last)).map(r => ({ id: S(r.id, 60), name: S(r.name, 80), amount: N(r.amount), type: r.type === 'in' ? 'in' : 'out', cat: S(r.cat, 40), day: Math.min(31, Math.max(1, Math.round(N(r.day)) || 1)), last: r.last }));
     s.cats = list(x.cats).map(c => ({ id: S(c.id, 40), name: S(c.name, 40), icon: S(c.icon, 8) || '🏷️', kw: S(c.kw) }));
+    s.goals = list(x.goals).filter(g => N(g.target) && /^\d{4}-\d{2}$/.test(g.due)).map(g => ({ id: S(g.id, 60), name: S(g.name, 80), target: N(g.target), due: g.due }));
+    s.loans = list(x.loans).filter(l => N(l.amount) && D(l.date)).map(l => ({ id: S(l.id, 60), name: S(l.name, 80), dir: l.dir === 'owed' ? 'owed' : 'lent', amount: N(l.amount), note: S(l.note), date: l.date, cash: l.cash !== false }));
+    s.moves = list(x.moves).filter(m => isFinite(m.amount) && +m.amount && D(m.date)).map(m => ({ id: S(m.id, 60), ref: S(m.ref, 60), amount: +m.amount, date: m.date, ts: N(m.ts) }));
+    s.limits = list(x.limits).filter(l => N(l.amount)).map(l => ({ id: S(l.id, 40), amount: N(l.amount) }));
     s.budget = N(x.budget); s.opening = isFinite(+x.opening) ? +x.opening : 0; s.lastBackup = D(x.lastBackup) ? x.lastBackup : '';
     return s;
   }
@@ -422,5 +484,5 @@
     return '\ufeff' + ['التاريخ,النوع,المبلغ,البند,الملاحظة'].concat(rows).join('\r\n');
   }
 
-  root.Logic = { DEFAULT_CATS, INCOME_CATS, MONTHS, norm, parseAmount, fmt, egp, iso, fromIso, addDays, range, rangeLabel, dayLabel, sum, inRange, outs, ins, byCat, catOf, outCats, budgetInfo, clientInfo, applyRecurring, recurringStart, guessCat, parseEntries, answer, parseBank, looksBank, balance, blank, clean, csv };
+  root.Logic = { DEFAULT_CATS, INCOME_CATS, MONTHS, norm, parseAmount, fmt, egp, iso, fromIso, addDays, range, rangeLabel, dayLabel, sum, inRange, outs, ins, byCat, catOf, outCats, budgetInfo, clientInfo, applyRecurring, recurringStart, guessCat, parseEntries, answer, parseBank, looksBank, balance, movesOf, addMonths, goalInfo, loanInfo, avgNet, limitInfo, parseLoan, blank, clean, csv };
 })(typeof module !== 'undefined' ? module.exports : window);

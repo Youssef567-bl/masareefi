@@ -1,6 +1,6 @@
 // بيخلي الأبلكيشن يفتح من غير نت. غيّر الرقم مع كل تحديث.
-const CACHE = 'masareefi-1';
-const FILES = ['./', 'index.html', 'style.css', 'logic.js', 'icons.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'masareefi-3';
+const FILES = ['./', 'index.html', 'style.css', 'config.js', 'logic.js', 'sync.js', 'icons.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
